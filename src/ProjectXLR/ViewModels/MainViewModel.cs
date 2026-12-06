@@ -607,6 +607,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly CancellationTokenSource _pollCts = new();
     private readonly Task _pollTask;
     private readonly DispatcherTimer _autoSaveTimer;
+    private readonly DispatcherTimer _statusBannerTimer;
     private AppSettings _settings;
     private XlrProfile _profile;
     private bool _suppressApply;
@@ -645,6 +646,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _selectedProfileName = "Default";
     private string _newProfileName = "";
     private string _statusBannerMessage = "Ready";
+    private bool _isStatusBannerVisible;
+    private string? _lastAutoReconnectError;
     private int _selectedNavIndex;
 
     public int SelectedNavIndex
@@ -1017,13 +1020,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public MainViewModel(bool connectSynchronously = false)
     {
         _uiDispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        _statusBannerTimer = new DispatcherTimer(DispatcherPriority.Background, _uiDispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(5)
+        };
+        _statusBannerTimer.Tick += (_, _) =>
+        {
+            _statusBannerTimer.Stop();
+            IsStatusBannerVisible = false;
+        };
+
         _settings = ProfileManager.LoadSettings();
         if (ProfileManager.ListProfileNames().Count == 0)
         {
             int count = ProfileManager.ImportOfficialGoXlrProfiles();
             if (count > 0)
             {
-                _statusBannerMessage = $"Imported {count} existing GoXLR profile(s) automatically.";
+                StatusBannerMessage = $"Imported {count} existing GoXLR profile(s) automatically.";
             }
         }
 
@@ -1205,10 +1218,37 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _connectionStatusText, value);
     }
 
+    public bool IsStatusBannerVisible
+    {
+        get => _isStatusBannerVisible;
+        private set => SetProperty(ref _isStatusBannerVisible, value);
+    }
+
     public string StatusBannerMessage
     {
         get => _statusBannerMessage;
-        set => SetProperty(ref _statusBannerMessage, value);
+        set
+        {
+            string next = value ?? string.Empty;
+            SetProperty(ref _statusBannerMessage, next);
+            if (string.IsNullOrWhiteSpace(next) || string.Equals(next, "Ready", StringComparison.Ordinal))
+            {
+                RunOnUi(() =>
+                {
+                    _statusBannerTimer.Stop();
+                    IsStatusBannerVisible = false;
+                });
+            }
+            else
+            {
+                RunOnUi(() =>
+                {
+                    IsStatusBannerVisible = true;
+                    _statusBannerTimer.Stop();
+                    _statusBannerTimer.Start();
+                });
+            }
+        }
     }
 
     public double MicLevelDb
@@ -3348,6 +3388,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (_device.Connect(out string err))
         {
+            _lastAutoReconnectError = null;
             IsConnected = true;
             ConnectionStatusText = $"{_device.DeviceModel} • FW {_device.FirmwareVersion} • SN {_device.SerialNumber}";
             StatusBannerMessage = "Connected to GoXLR Mini hardware.";
@@ -3367,7 +3408,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async Task ReconnectDeviceAsync(CancellationToken ct = default)
+    public async Task ReconnectDeviceAsync(CancellationToken ct = default, bool isAutoReconnect = false)
     {
         if (_isDisposed) return;
         if (!await _connectSemaphore.WaitAsync(0, ct).ConfigureAwait(false))
@@ -3387,7 +3428,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     if (_isDisposed) return;
                     IsConnected = false;
                     ConnectionStatusText = "Disconnected (Click Reconnect)";
-                    StatusBannerMessage = err;
+                    if (!isAutoReconnect || !string.Equals(_lastAutoReconnectError, err, StringComparison.Ordinal))
+                    {
+                        _lastAutoReconnectError = err;
+                        StatusBannerMessage = err;
+                    }
                     OnPropertyChanged(nameof(DeviceModelText));
                     OnPropertyChanged(nameof(DeviceFirmwareText));
                     OnPropertyChanged(nameof(DeviceSerialText));
@@ -3425,6 +3470,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 if (_isDisposed || !_device.IsConnected) return (Action?)null;
 
+                _lastAutoReconnectError = null;
                 IsConnected = true;
                 ConnectionStatusText = $"{_device.DeviceModel} • FW {_device.FirmwareVersion} • SN {_device.SerialNumber}";
                 StatusBannerMessage = "Connected to GoXLR Mini hardware.";
@@ -5031,7 +5077,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (!_device.IsConnected)
         {
             _lastReconnectAttemptTick = Environment.TickCount64;
-            await ReconnectDeviceAsync(ct).ConfigureAwait(false);
+            await ReconnectDeviceAsync(ct, isAutoReconnect: true).ConfigureAwait(false);
         }
 
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(30));
@@ -5055,7 +5101,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 if (tickNow - _lastReconnectAttemptTick >= 1500)
                 {
                     _lastReconnectAttemptTick = tickNow;
-                    await ReconnectDeviceAsync(ct).ConfigureAwait(false);
+                    await ReconnectDeviceAsync(ct, isAutoReconnect: true).ConfigureAwait(false);
                 }
                 continue;
             }
@@ -5700,6 +5746,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _isDisposed = true;
 
         try { _pollCts.Cancel(); } catch { }
+        _statusBannerTimer.Stop();
         _autoSaveTimer.Stop();
         if (_pendingAutoSave && _settings.AutoSaveProfiles)
         {

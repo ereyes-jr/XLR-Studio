@@ -293,16 +293,8 @@
 
                 <!-- Last-action notification -->
                 <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="24,0,24,16" Background="#2A2A2F" BorderBrush="#3C3C43" BorderThickness="1"
-                        CornerRadius="16" Padding="14,7" MaxWidth="640" IsHitTestVisible="False">
-                    <Border.Style>
-                        <Style TargetType="Border">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding StatusBannerMessage}" Value="Ready">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Border.Style>
+                        CornerRadius="16" Padding="14,7" MaxWidth="640" IsHitTestVisible="False"
+                        Visibility="{Binding IsStatusBannerVisible, Converter={StaticResource BoolToVis}}">
                     <TextBlock Text="{Binding StatusBannerMessage}" FontSize="12.5" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" TextAlignment="Center" />
                 </Border>
             </Grid>
